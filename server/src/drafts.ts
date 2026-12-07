@@ -25,7 +25,7 @@ export interface DraftMeta {
 }
 
 export interface DraftIssue {
-  code: 'no-frontmatter' | 'no-name' | 'name-mismatch' | 'no-description' | 'long-description' | 'empty-body' | 'dangling-reference' | 'unclosed-frontmatter' | 'no-tags'
+  code: 'no-frontmatter' | 'no-name' | 'name-mismatch' | 'no-description' | 'long-description' | 'empty-body' | 'dangling-reference' | 'unsafe-reference' | 'unclosed-frontmatter' | 'no-tags'
   detail: string
 }
 
@@ -314,7 +314,10 @@ export function validateDraft(text: string, options: { folder?: string; dir?: st
   if (dir && fs.existsSync(dir)) {
     for (const match of text.matchAll(/(?:references|scripts|assets|templates)\/[\w./-]+/g)) {
       const relative = match[0]
-      if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) continue
+      if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) {
+        issues.push({ code: 'unsafe-reference', detail: `${relative} leaves the draft folder` })
+        continue
+      }
       if (!fs.existsSync(path.join(dir, relative))) {
         issues.push({ code: 'dangling-reference', detail: `${relative} is named but the draft does not carry it` })
       }
@@ -493,6 +496,8 @@ export function saveDraft(
     if (entry.name === 'draft.json') continue
     fs.cpSync(path.join(dirOf(id), entry.name), path.join(target, entry.name), { recursive: true })
   }
+  const savedSkill = path.join(target, 'SKILL.md')
+  if (fs.existsSync(savedSkill)) fs.writeFileSync(savedSkill, withSavedName(fs.readFileSync(savedSkill, 'utf8'), name), 'utf8')
   const hash = packageHash(target)
 
   const stray = path.join(input.rootPath, name)
@@ -587,6 +592,13 @@ export function writeDraftTags(id: string, tags: string[]): DraftView | { error:
   meta.updated = new Date().toISOString()
   writeMeta(meta)
   return { meta, text: withTags, validation: validateDraft(withTags, { dir: dirOf(id) }), links: countLinks(dirOf(id)), savedTo: meta.savedTo ?? null }
+}
+
+/** Keeps the saved package's frontmatter name aligned with its folder name. */
+export function withSavedName(text: string, name: string): string {
+  const match = /^name:\s*[^\r\n]*$/m.exec(text)
+  if (!match || match.index === undefined) return text
+  return `${text.slice(0, match.index)}name: ${name}${text.slice(match.index + match[0].length)}`
 }
 
 /** The frontmatter edit behind `writeDraftTags`, kept separate so it can be tested on text alone. */

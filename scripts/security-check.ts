@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { samePath, trustedPath, validRef } from '../server/src/pathguard'
-import { slug, stripFence, validDraftId, validateDraft } from '../server/src/drafts'
+import { slug, stripFence, validDraftId, validateDraft, withSavedName } from '../server/src/drafts'
 
 const root = path.join(os.tmpdir(), `skill-academy-security-${Date.now()}`)
 const known = path.join(root, 'known')
@@ -57,8 +57,9 @@ console.log('draft references')
 const header = ['---', 'name: demo-skill', 'description: A draft with references.', '---', '', '# Demo', ''].join('\n')
 const traversal = validateDraft(`${header}\nReferences: references/../../secret.md\n`, { folder: 'demo-skill', dir: skill })
 const ordinary = validateDraft(`${header}\nReferences: references/missing.md\n`, { folder: 'demo-skill', dir: skill })
-check('a traversal reference is ignored', !traversal.issues.some((issue) => issue.code === 'dangling-reference'))
+check('a traversal reference is rejected', traversal.issues.some((issue) => issue.code === 'unsafe-reference') && !traversal.ok)
 check('an ordinary missing reference is still reported', ordinary.issues.some((issue) => issue.code === 'dangling-reference'))
+check('the saved name is written into frontmatter', withSavedName('---\nname: demo_skill\n---\n', 'demo-skill').includes('name: demo-skill'))
 
 console.log('fenced model output')
 check('a markdown fence is removed', stripFence('```markdown\nhello\n```') === 'hello\n')

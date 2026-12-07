@@ -222,7 +222,7 @@ async function main(): Promise<number> {
         return check.ok ? 0 : 1
       } catch (error) {
         // A missing lock is drift too: CI must not pass because nobody wrote one.
-        if (error instanceof ServiceError && error.status === 404) {
+        if ((error instanceof ServiceError && error.status === 404) || (error as NodeJS.ErrnoException).code === 'ENOENT') {
           out('no lock file: run `ska lock` first')
           return 1
         }
