@@ -6,6 +6,8 @@ import type { Body, ConsolidateGroup } from './consolidate'
 import { bodyOf, consolidateDryRun } from './consolidate'
 import { sweepReferences } from './sweep'
 import { insideProtected } from './safety'
+import { trustedPath } from './pathguard'
+import { loadRegistry } from './registry'
 
 /**
  * Applying a consolidation. The gate is the point: a group is only written when the caller says
@@ -296,18 +298,21 @@ export function applyConsolidation(key: string): ApplyResult | { error: string; 
 
 /** Restoring is the same move backwards: the archived SKILL.md wins. */
 export function undoConsolidation(archivePath: string, originalPath: string): { restored: boolean; error?: string } {
-  if (!existsSync(archivePath)) return { restored: false, error: 'archive missing' }
+  const archive = trustedPath(archivePath, [TRASH])
+  if (!archive) return { restored: false, error: 'archive-outside-trash' }
+  const roots = loadRegistry().roots.filter((root) => root.exists).map((root) => root.path)
+  const original = trustedPath(originalPath, roots)
+  if (!original) return { restored: false, error: 'original-outside-root' }
+  if (!existsSync(archive)) return { restored: false, error: 'archive missing' }
   // A restore writes a whole body over a path, so the archive must be the body that belongs there.
   // Without this, a wrong pair silently replaces one skill with another skill's text.
-  const archived = readFileSync(archivePath, 'utf8')
+  const archived = readFileSync(archive, 'utf8')
   const archivedName = (archived.match(/^name:\s*["']?([^"'\n]+)["']?\s*$/m) ?? [])[1]?.trim()
-  const target = path.basename(path.resolve(originalPath)) === 'SKILL.md'
-    ? path.basename(path.dirname(path.resolve(originalPath)))
-    : path.basename(path.resolve(originalPath))
+  const target = path.basename(original) === 'SKILL.md' ? path.basename(path.dirname(original)) : path.basename(original)
   if (archivedName && target && archivedName.toLowerCase() !== target.toLowerCase()) {
     return { restored: false, error: `archive holds \`${archivedName}\`, not \`${target}\`` }
   }
-  copyFileSync(archivePath, originalPath)
-  log({ action: 'undo', archivePath, originalPath })
+  copyFileSync(archive, original)
+  log({ action: 'undo', archivePath: archive, originalPath: original })
   return { restored: true }
 }

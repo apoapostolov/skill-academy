@@ -40,12 +40,13 @@ export interface RestoreResult {
  */
 export function restoreFromLock(
   lockFile: string,
-  options: { apply?: boolean; prune?: boolean } = {}
+  options: { apply?: boolean; prune?: boolean; content?: string } = {}
 ): RestoreResult | { error: string } {
-  if (!fs.existsSync(lockFile)) return { error: 'no-lockfile' }
+  if (typeof options.content !== 'string' && !fs.existsSync(lockFile)) return { error: 'no-lockfile' }
   let document: LockDocument
   try {
-    document = JSON.parse(fs.readFileSync(lockFile, 'utf8')) as LockDocument
+    const text = typeof options.content === 'string' ? options.content : fs.readFileSync(lockFile, 'utf8')
+    document = JSON.parse(text) as LockDocument
   } catch (error) {
     return { error: `unreadable-lock: ${(error as Error).message}` }
   }

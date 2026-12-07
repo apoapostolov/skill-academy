@@ -5,6 +5,7 @@ import { addJournal, getDb } from './db'
 import { place, isLinked, unplace } from './placement'
 import { chat, providerById, resolveModelChoice, type Provider } from './providers'
 import { readSettings } from './lifecycle'
+import { trustedPath } from './pathguard'
 
 /**
  * A draft is a skill that does not exist yet: it lives under the app's own data directory, never in
@@ -78,7 +79,7 @@ const TEMPLATE = (name: string): string =>
     ''
   ].join('\n')
 
-function slug(value: string): string {
+export function slug(value: string): string {
   return (
     value
       .toLowerCase()
@@ -88,7 +89,12 @@ function slug(value: string): string {
   )
 }
 
+export function validDraftId(id: string): boolean {
+  return /^[a-z0-9-]{1,60}$/.test(id)
+}
+
 function dirOf(id: string): string {
+  if (!validDraftId(id)) throw new Error('invalid-draft-id')
   return path.join(DRAFTS_DIR, id)
 }
 
@@ -105,6 +111,7 @@ export function ensureDrafts(): void {
 }
 
 function readMeta(id: string): DraftMeta | null {
+  if (!validDraftId(id)) return null
   try {
     return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')) as DraftMeta
   } catch {
@@ -306,8 +313,10 @@ export function validateDraft(text: string, options: { folder?: string; dir?: st
   // A draft that names a support file must carry it: the link would break the moment it is saved.
   if (dir && fs.existsSync(dir)) {
     for (const match of text.matchAll(/(?:references|scripts|assets|templates)\/[\w./-]+/g)) {
-      if (!fs.existsSync(path.join(dir, match[0]))) {
-        issues.push({ code: 'dangling-reference', detail: `${match[0]} is named but the draft does not carry it` })
+      const relative = match[0]
+      if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) continue
+      if (!fs.existsSync(path.join(dir, relative))) {
+        issues.push({ code: 'dangling-reference', detail: `${relative} is named but the draft does not carry it` })
       }
     }
   }
@@ -355,9 +364,10 @@ async function askModel(system: string, user: string, options: ModelOptions): Pr
   return { text: answer.text }
 }
 
-function stripFence(text: string): string {
-  const fenced = /^\s*```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/.exec(text)
-  return `${(fenced ? fenced[1] : text).trim()}\n`
+export function stripFence(text: string): string {
+  const lines = text.trim().split(/\r?\n/)
+  const fenced = /^```(?:markdown|md)?\s*$/.test(lines[0] ?? '') && /^```\s*$/.test(lines[lines.length - 1] ?? '')
+  return `${(fenced ? lines.slice(1, -1) : lines).join('\n').trim()}\n`
 }
 
 /** One sentence in, a draft out. The model writes the text; the draft is what the author edits. */
@@ -460,8 +470,9 @@ export function saveDraft(
   const draft = readDraft(id)
   if (!draft) return { error: 'not-found', detail: id }
   if (!draft.validation.ok) return { error: 'invalid-draft', detail: draft.validation.issues }
-  const name = input.name?.trim() || draft.validation.name || draft.meta.name
+  const name = slug((input.name ?? '').trim() || draft.validation.name || draft.meta.name)
   const target = path.join(LIBRARY_DIR, name)
+  if (!trustedPath(target, [LIBRARY_DIR])) return { error: 'bad-name' }
 
   let snapshot: string | null = null
   let replaced = false

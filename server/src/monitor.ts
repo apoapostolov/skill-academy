@@ -14,8 +14,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { getDb } from './db'
-import { DATA_DIR } from './config'
+import { DATA_DIR, LIBRARY_DIR } from './config'
 import { getKey } from './secrets'
+import { trustedPath } from './pathguard'
 
 /* ---------------------------------- schema --------------------------------- */
 
@@ -1343,11 +1344,13 @@ export async function applyUpdate(input: {
 export function rollbackInstallation(installationId: number, trashPath: string): { restored: boolean; error?: string } {
   const installation = installationById(installationId)
   if (!installation) return { restored: false, error: 'installation-not-found' }
-  if (!fs.existsSync(trashPath)) return { restored: false, error: 'trash missing' }
+  const trash = trustedPath(trashPath, [path.join(DATA_DIR, 'trash')])
+  if (!trash) return { restored: false, error: 'trash-outside-app' }
+  if (!fs.existsSync(trash)) return { restored: false, error: 'trash missing' }
   fs.rmSync(installation.library_path, { recursive: true, force: true })
-  fs.cpSync(trashPath, installation.library_path, { recursive: true, force: true })
+  fs.cpSync(trash, installation.library_path, { recursive: true, force: true })
   let id = installation.id
-  const baselineFile = path.join(path.dirname(trashPath), `${path.basename(trashPath)}.baseline.json`)
+  const baselineFile = path.join(path.dirname(trash), `${path.basename(trash)}.baseline.json`)
   if (fs.existsSync(baselineFile)) {
     const rows = JSON.parse(fs.readFileSync(baselineFile, 'utf8')) as Array<{ path: string; blob_sha: string; bytes: number; hash: string }>
     getDb().prepare('DELETE FROM installation_files WHERE installation_id = ?').run(installation.id)
@@ -1371,7 +1374,7 @@ export function rollbackInstallation(installationId: number, trashPath: string):
   }
   getDb()
     .prepare("INSERT INTO journal (action, at, payload) VALUES ('monitor-rollback', ?, ?)")
-    .run(new Date().toISOString(), JSON.stringify({ installationId: id, from: trashPath }))
+    .run(new Date().toISOString(), JSON.stringify({ installationId: id, from: trash }))
   return { restored: true }
 }
 
@@ -1556,7 +1559,8 @@ export function unrecordedSkills(): UnrecordedSkill[] {
  */
 export function adoptLibrarySkill(input: { path: string; repo?: string; remotePath?: string; ref?: string }): { id: number } | { error: string; detail?: unknown } {
   ensureMonitorTables()
-  const dir = path.resolve(input.path)
+  const dir = trustedPath(input.path, [LIBRARY_DIR])
+  if (!dir) return { error: 'outside-library', detail: input.path }
   if (!fs.existsSync(path.join(dir, 'SKILL.md'))) return { error: 'not-a-skill', detail: dir }
   const manifest = manifestOf(dir)
   const git = gitOriginOf(dir)
