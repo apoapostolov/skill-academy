@@ -95,7 +95,7 @@ import { improveDryRun } from './improve'
 import { diffPackages } from './plandiff'
 import { resolveModelChoice } from './providers'
 import { insideProtected } from './safety'
-import { trustedPath, validRef } from './pathguard'
+import { samePath, trustedPath, validRef } from './pathguard'
 import {
   addLink,
   applyIngest,
@@ -658,7 +658,7 @@ function lockPath(body?: { path?: string }): string | null {
   const insideData = trustedPath(body.path, [DATA_DIR])
   if (insideData) return insideData
   const explicitFallback = path.resolve(body.path)
-  return explicitFallback.toLowerCase() === path.resolve(fallback).toLowerCase() ? explicitFallback : null
+  return samePath(explicitFallback, fallback) ? explicitFallback : null
 }
 
 /**
@@ -733,7 +733,7 @@ app.post('/api/lock/write', async (request, reply) => {
   return { written: target, skills: document.skills.length }
 })
 
-app.post('/api/lock/check', async (request, reply) => {
+app.post('/api/lock/check', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
   // Check compares content, never the timestamp: a lock written a month ago is still correct
   // if nothing changed, and CI must be able to tell those apart.
   const body = (request.body ?? {}) as { path?: string; content?: string }
@@ -772,7 +772,7 @@ app.post('/api/lock/check', async (request, reply) => {
  * This is the second-machine path. It writes only rows the lock names, reports every package whose
  * bytes disagree with the lock, and refuses to pretend a missing package is installed.
  */
-app.post('/api/lock/restore', async (request, reply) => {
+app.post('/api/lock/restore', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
   const body = (request.body ?? {}) as { path?: string; content?: string; apply?: boolean; prune?: boolean }
   const provided = typeof body.content === 'string' ? body.content : null
   const target = provided === null ? lockPath(body) : null

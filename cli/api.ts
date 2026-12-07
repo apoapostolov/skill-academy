@@ -205,7 +205,8 @@ export interface LockCheck {
   changed: string[]
 }
 
-export const checkLock = (base: string, lockPath?: string): Promise<LockCheck> =>
-  lockPath
-    ? apiPost<LockCheck>(base, '/api/lock/check', { path: lockPath, content: readFileSync(lockPath, 'utf8') })
-    : apiPost<LockCheck>(base, '/api/lock/check', {})
+export const checkLock = async (base: string, lockPath?: string): Promise<LockCheck> => {
+  if (!lockPath) return apiPost<LockCheck>(base, '/api/lock/check', {})
+  const content = readFileSync(lockPath, 'utf8')
+  return apiPost<LockCheck>(base, '/api/lock/check', { path: lockPath, content })
+}

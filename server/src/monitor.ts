@@ -1461,7 +1461,7 @@ export function monitorOverview(): { repos: MonitorRepoView[]; events: MonitorEv
 /* --------------------------------- backfill -------------------------------- */
 
 export function libraryRoot(): string {
-  return path.join(DATA_DIR, '..', 'library')
+  return LIBRARY_DIR
 }
 
 interface ProvenanceManifest {

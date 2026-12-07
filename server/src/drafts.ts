@@ -90,7 +90,7 @@ export function slug(value: string): string {
 }
 
 export function validDraftId(id: string): boolean {
-  return /^[a-z0-9-]{1,60}$/.test(id)
+  return /^[a-z0-9-]{1,200}$/.test(id)
 }
 
 function dirOf(id: string): string {
@@ -366,7 +366,7 @@ async function askModel(system: string, user: string, options: ModelOptions): Pr
 
 export function stripFence(text: string): string {
   const lines = text.trim().split(/\r?\n/)
-  const fenced = /^```(?:markdown|md)?\s*$/.test(lines[0] ?? '') && /^```\s*$/.test(lines[lines.length - 1] ?? '')
+  const fenced = /^\s*```(?:markdown|md)?\s*$/.test(lines[0] ?? '') && /^\s*```\s*$/.test(lines[lines.length - 1] ?? '')
   return `${(fenced ? lines.slice(1, -1) : lines).join('\n').trim()}\n`
 }
 
@@ -470,7 +470,9 @@ export function saveDraft(
   const draft = readDraft(id)
   if (!draft) return { error: 'not-found', detail: id }
   if (!draft.validation.ok) return { error: 'invalid-draft', detail: draft.validation.issues }
-  const name = slug((input.name ?? '').trim() || draft.validation.name || draft.meta.name)
+  const previous = draft.meta.savedTo
+  const kept = previous && trustedPath(previous, [LIBRARY_DIR]) ? path.basename(previous) : null
+  const name = kept ?? slug((input.name ?? '').trim() || draft.validation.name || draft.meta.name)
   const target = path.join(LIBRARY_DIR, name)
   if (!trustedPath(target, [LIBRARY_DIR])) return { error: 'bad-name' }
 

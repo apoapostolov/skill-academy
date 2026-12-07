@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { trustedPath, validRef } from '../server/src/pathguard'
+import { samePath, trustedPath, validRef } from '../server/src/pathguard'
 import { slug, stripFence, validDraftId, validateDraft } from '../server/src/drafts'
 
 const root = path.join(os.tmpdir(), `skill-academy-security-${Date.now()}`)
@@ -31,6 +31,13 @@ check('a parent escape is refused', trustedPath(path.join(root, '..', 'elsewhere
 check('a sibling with the same prefix is refused', trustedPath(`${root}-elsewhere/file`, [root]) === null)
 check('an exact known skill resolves', trustedPath(skill, [skill], true) === skill)
 check('a child of an exact skill is refused', trustedPath(path.join(skill, 'SKILL.md'), [skill], true) === null)
+check('samePath follows platform case rules', samePath(known, known.toUpperCase()) === (process.platform === 'win32'))
+const outside = path.join(os.tmpdir(), `skill-academy-security-outside-${Date.now()}`)
+const link = path.join(root, 'allowed-link')
+fs.mkdirSync(outside, { recursive: true })
+fs.writeFileSync(path.join(outside, 'secret'), 'outside')
+fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+check('a symlink escape is refused', trustedPath(path.join(link, 'secret'), [root]) === null)
 
 console.log('git refs')
 check('a branch ref is accepted', validRef('refs/heads/main'))
@@ -38,11 +45,13 @@ check('a commit ref is accepted', validRef('0123456789abcdef0123456789abcdef0123
 check('a traversal ref is refused', !validRef('../user'))
 check('a query in a ref is refused', !validRef('main?x=1'))
 check('an empty ref segment is refused', !validRef('a//b'))
+check('a plus ref is accepted', validRef('feature+one'))
 
 console.log('draft names and ids')
 check('a draft name cannot carry separators', slug('../../evil') === 'evil')
 check('a generated draft id is accepted', validDraftId('demo-skill-2'))
 check('a traversal draft id is refused', !validDraftId('../demo-skill'))
+check('a collision-suffixed draft id is accepted', validDraftId(`${'a'.repeat(60)}-2`))
 
 console.log('draft references')
 const header = ['---', 'name: demo-skill', 'description: A draft with references.', '---', '', '# Demo', ''].join('\n')
@@ -54,6 +63,7 @@ check('an ordinary missing reference is still reported', ordinary.issues.some((i
 console.log('fenced model output')
 check('a markdown fence is removed', stripFence('```markdown\nhello\n```') === 'hello\n')
 check('plain text is unchanged', stripFence('hello\n') === 'hello\n')
+check('indented fences are removed', stripFence('  ```md\nhello\n  ```  ') === 'hello\n')
 const pathological = '```\n' + '\n '.repeat(50000)
 const started = Date.now()
 stripFence(pathological)
@@ -61,5 +71,6 @@ const elapsed = Date.now() - started
 check('a long fenced body stays fast', elapsed < 500, `${elapsed}ms`)
 
 fs.rmSync(root, { recursive: true, force: true })
+fs.rmSync(outside, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
