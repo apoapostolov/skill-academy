@@ -95,6 +95,7 @@ import { improveDryRun } from './improve'
 import { diffPackages } from './plandiff'
 import { resolveModelChoice } from './providers'
 import { insideProtected } from './safety'
+import { samePath, trustedPath, validRef } from './pathguard'
 import {
   addLink,
   applyIngest,
@@ -651,8 +652,13 @@ app.get('/api/placements', async (request, reply) => {
 
 app.get('/api/presets', async () => ({ presets: listPresets() }))
 
-function lockPath(body?: { path?: string }): string {
-  return body?.path ?? defaultLockPath()
+function lockPath(body?: { path?: string }): string | null {
+  const fallback = defaultLockPath()
+  if (!body?.path) return fallback
+  const insideData = trustedPath(body.path, [DATA_DIR])
+  if (insideData) return insideData
+  const explicitFallback = path.resolve(body.path)
+  return samePath(explicitFallback, fallback) ? explicitFallback : null
 }
 
 /**
@@ -670,7 +676,7 @@ function queueLockWrite(): void {
       return
     }
     try {
-      const target = lockPath()
+      const target = lockPath() ?? defaultLockPath()
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, JSON.stringify(lockDocument(), null, 2) + '\n')
     } catch (error) {
@@ -714,25 +720,33 @@ app.post('/api/sync/pull', async (_request, reply) => {
 
 app.get('/api/lock', async () => lockDocument())
 
-app.post('/api/lock/write', async (request) => {
+app.post('/api/lock/write', async (request, reply) => {
   const body = (request.body ?? {}) as { path?: string }
   const target = lockPath(body)
+  if (!target) {
+    reply.code(400)
+    return { error: 'path-outside-data' }
+  }
   const document = lockDocument()
   mkdirSync(path.dirname(target), { recursive: true })
   writeFileSync(target, JSON.stringify(document, null, 2) + '\n')
   return { written: target, skills: document.skills.length }
 })
 
-app.post('/api/lock/check', async (request, reply) => {
+app.post('/api/lock/check', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
   // Check compares content, never the timestamp: a lock written a month ago is still correct
   // if nothing changed, and CI must be able to tell those apart.
-  const body = (request.body ?? {}) as { path?: string }
-  const target = lockPath(body)
-  if (!existsSync(target)) {
-    reply.code(404)
-    return { error: 'no-lockfile', path: target }
+  const body = (request.body ?? {}) as { path?: string; content?: string }
+  const provided = typeof body.content === 'string' ? body.content : null
+  const target = provided === null ? lockPath(body) : null
+  let text: string
+  if (provided !== null) text = provided
+  else if (target && existsSync(target)) text = readFileSync(target, 'utf8')
+  else {
+    reply.code(target ? 404 : 400)
+    return { error: target ? 'no-lockfile' : 'path-outside-data', ...(target ? { path: target } : {}) }
   }
-  const expected = JSON.parse(readFileSync(target, 'utf8')) as { skills?: Array<Record<string, unknown>> }
+  const expected = JSON.parse(text) as { skills?: Array<Record<string, unknown>> }
   const actual = lockDocument()
   const key = (row: { name: string; root: string }) => `${row.name}@${row.root}`
   const expectedMap = new Map((expected.skills ?? []).map((row) => [key(row as { name: string; root: string }), row]))
@@ -748,7 +762,7 @@ app.post('/api/lock/check', async (request, reply) => {
 
   const drifted = added.length + removed.length + changed.length
   if (drifted) reply.code(409)
-  return { ok: drifted === 0, path: target, added, removed, changed }
+  return { ok: drifted === 0, path: target ?? body.path ?? 'baseline', added, removed, changed }
 })
 
 /**
@@ -758,20 +772,30 @@ app.post('/api/lock/check', async (request, reply) => {
  * This is the second-machine path. It writes only rows the lock names, reports every package whose
  * bytes disagree with the lock, and refuses to pretend a missing package is installed.
  */
-app.post('/api/lock/restore', async (request, reply) => {
-  const body = (request.body ?? {}) as { path?: string; apply?: boolean; prune?: boolean }
-  const target = lockPath(body)
-  if (!existsSync(target)) {
+app.post('/api/lock/restore', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
+  const body = (request.body ?? {}) as { path?: string; content?: string; apply?: boolean; prune?: boolean }
+  const provided = typeof body.content === 'string' ? body.content : null
+  const target = provided === null ? lockPath(body) : null
+  const reported = target ?? body.path ?? 'baseline'
+  if (provided === null && !target) {
+    reply.code(400)
+    return { error: 'path-outside-data' }
+  }
+  if (provided === null && target && !existsSync(target)) {
     reply.code(404)
     return { error: 'no-lockfile', path: target }
   }
-  const restored = restoreFromLock(target, { apply: body.apply === true, prune: body.prune === true })
+  const restored = restoreFromLock(target ?? reported, {
+    apply: body.apply === true,
+    prune: body.prune === true,
+    content: provided ?? undefined
+  })
   if ('error' in restored) {
     reply.code(400)
-    return { error: restored.error, path: target }
+    return { error: restored.error, path: reported }
   }
   if (restored.missing.length || restored.diverged.length) reply.code(409)
-  return { path: target, ...restored }
+  return { path: reported, ...restored }
 })
 
 app.post('/api/github/key', async (request, reply) => {
@@ -878,7 +902,13 @@ app.post('/api/consolidate/undo', async (request, reply) => {
     reply.code(400)
     return { error: 'archivePath and originalPath are required' }
   }
-  return undoConsolidation(body.archivePath, body.originalPath)
+  const archive = trustedPath(body.archivePath, [path.join(DATA_DIR, 'consolidation-trash')])
+  const original = trustedPath(body.originalPath, loadRegistry().roots.filter((root) => root.exists).map((root) => root.path))
+  if (!archive || !original) {
+    reply.code(400)
+    return { error: 'path-outside-allowed-roots' }
+  }
+  return undoConsolidation(archive, original)
 })
 
 app.post('/api/consolidate/dry-run', async () => {
@@ -1285,7 +1315,7 @@ app.post('/api/sources/poll', async () => pollSources())
 
 function frontmatterField(text: string, key: string): string | null {
   const head = text.slice(0, 3000)
-  const match = new RegExp(`^${key}:\s*(.*)$`, 'm').exec(head)
+  const match = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(head)
   if (!match) return null
   const value = match[1].trim().replace(/^["']|["']$/g, '')
   // A folded or literal block puts the words on the following indented lines.
@@ -1327,6 +1357,10 @@ app.post('/api/install/apply', async (request, reply) => {
   const libraryRoot = LIBRARY_DIR
   mkdirSync(libraryRoot, { recursive: true })
   const ref = body.ref ?? 'HEAD'
+  if (!validRef(ref)) {
+    reply.code(400)
+    return { error: 'invalid-ref' }
+  }
   const forceCopy = body.mode === 'copy'
 
   const results: Array<{ path: string; installed: boolean; replaced?: boolean; error?: string; placements?: unknown[] }> = []
@@ -1429,6 +1463,10 @@ app.post('/api/install/test', async (request, reply) => {
   if (token) headers.authorization = `Bearer ${token}`
 
   const ref = body.ref ?? 'HEAD'
+  if (!validRef(ref)) {
+    reply.code(400)
+    return { error: 'invalid-ref' }
+  }
   const treeResponse = await fetch(`https://api.github.com/repos/${repo}/git/trees/${ref}?recursive=1`, { headers })
   if (!treeResponse.ok) {
     reply.code(502)
@@ -1499,6 +1537,7 @@ function githubFailure(status: number): string {
 }
 
 async function fetchRaw(repo: string, ref: string, filePath: string): Promise<{ ok: boolean; text: string; status: number }> {
+  if (!validRef(ref)) return { ok: false, text: '', status: 400 }
   const url = `https://raw.githubusercontent.com/${repo}/${ref}/${filePath.replace(/^\/+/, '')}`
   const response = await fetch(url, { headers: { 'user-agent': 'skill-academy' } })
   if (!response.ok) return { ok: false, text: '', status: response.status }
@@ -3239,6 +3278,11 @@ function pathOfSkillId(id: number | undefined): { path: string; name: string } |
   return { path: (row as { real_path?: string }).real_path ?? row.path, name: row.name }
 }
 
+function knownSkillPaths(): string[] {
+  const rows = getDb().prepare('SELECT path, real_path FROM skills').all() as Array<{ path: string; real_path?: string }>
+  return rows.flatMap((row) => [row.path, row.real_path].filter((entry): entry is string => Boolean(entry)))
+}
+
 app.post('/api/promote/plan', async (request, reply) => {
   const body = (request.body ?? {}) as {
     winnerPath?: string
@@ -3249,8 +3293,9 @@ app.post('/api/promote/plan', async (request, reply) => {
     provider?: string
     model?: string
   }
-  const winnerPath = body.winnerPath ?? pathOfSkillId(body.winnerId)?.path
-  const loserPath = body.loserPath ?? pathOfSkillId(body.loserId)?.path
+  const known = knownSkillPaths()
+  const winnerPath = body.winnerPath ? trustedPath(body.winnerPath, known, true) : pathOfSkillId(body.winnerId)?.path
+  const loserPath = body.loserPath ? trustedPath(body.loserPath, known, true) : pathOfSkillId(body.loserId)?.path
   if (!winnerPath || !loserPath) {
     reply.code(400)
     return { error: 'winner-and-loser-required' }
@@ -3307,10 +3352,15 @@ app.post('/api/merge-into-x/plan', async (request, reply) => {
     return { error: 'group-and-name-required' }
   }
   // A target is a skill that already exists: it absorbs the group instead of a new package appearing.
-  if (body.targetPath) {
+  const targetPath = body.targetPath ? trustedPath(body.targetPath, knownSkillPaths(), true) : null
+  if (body.targetPath && !targetPath) {
+    reply.code(400)
+    return { error: 'unknown-target' }
+  }
+  if (targetPath) {
     const existing = await planFoldIntoExisting({
       groupKey: body.groupKey,
-      targetPath: body.targetPath,
+      targetPath,
       suppliedBody: body.suppliedBody,
       provider: modelFor(body).provider,
       model: modelFor(body).model
@@ -3376,7 +3426,7 @@ app.post('/api/improve/job', async (request, reply) => {
     model?: string
     supplied?: string
   }
-  const target = body.path ?? pathOfSkillId(body.skillId)?.path
+  const target = body.path ? trustedPath(body.path, knownSkillPaths(), true) : pathOfSkillId(body.skillId)?.path
   if (!target) {
     reply.code(400)
     return { error: 'skill-required' }
@@ -3572,11 +3622,12 @@ app.post('/api/monitor/installation/:id/update', async (request, reply) => {
 app.post('/api/monitor/installation/:id/rollback', async (request, reply) => {
   const { id } = request.params as { id: string }
   const body = (request.body ?? {}) as { trashPath?: string }
-  if (!body.trashPath) {
+  const trash = body.trashPath ? trustedPath(body.trashPath, [path.join(DATA_DIR, 'trash')]) : null
+  if (!trash) {
     reply.code(400)
-    return { error: 'trashPath is required' }
+    return { error: 'path-outside-trash' }
   }
-  const result = rollbackInstallation(Number(id), body.trashPath)
+  const result = rollbackInstallation(Number(id), trash)
   if (!result.restored) {
     reply.code(409)
     return { error: result.error }
@@ -3624,11 +3675,12 @@ app.get('/api/monitor/unrecorded', async () => ({ rows: unrecordedSkills() }))
 
 app.post('/api/monitor/adopt', async (request, reply) => {
   const body = (request.body ?? {}) as { path?: string; repo?: string; remotePath?: string; ref?: string }
-  if (!body.path) {
+  const dir = body.path ? trustedPath(body.path, [LIBRARY_DIR]) : null
+  if (!dir) {
     reply.code(400)
-    return { error: 'path is required' }
+    return { error: 'path-outside-library' }
   }
-  const result = adoptLibrarySkill({ path: body.path, repo: body.repo, remotePath: body.remotePath, ref: body.ref })
+  const result = adoptLibrarySkill({ path: dir, repo: body.repo, remotePath: body.remotePath, ref: body.ref })
   if ('error' in result) {
     reply.code(result.error === 'not-a-skill' ? 404 : 409)
     return result

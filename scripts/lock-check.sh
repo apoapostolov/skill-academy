@@ -110,7 +110,7 @@ expected = {row['name']: row['hash'] for row in document['skills']}
 status, empty = call('GET', '/api/skills?limit=10')
 check('the second machine starts empty', empty.get('total') == 0, str(empty.get('total')))
 
-status, restored = call('POST', '/api/lock/restore', {'path': lock, 'apply': True})
+status, restored = call('POST', '/api/lock/restore', {'content': json.dumps(document), 'apply': True})
 check('the lock rebuilds the library', status == 200 and len(restored.get('matched', [])) == 2, str(restored)[:200])
 check('every locked package is verified against its hash',
       restored.get('diverged') == [] and restored.get('missing') == [], str(restored)[:200])
@@ -136,13 +136,13 @@ check('the placement mode survives the rebuild', all(row[2] == 'native' for row 
 victim = os.path.join(root, 'alpha', 'SKILL.md')
 with open(victim, 'a', encoding='utf-8') as handle:
     handle.write('\n- A line added after the lock was written.\n')
-status, diverged = call('POST', '/api/lock/restore', {'path': lock, 'apply': True})
+status, diverged = call('POST', '/api/lock/restore', {'content': json.dumps(document), 'apply': True})
 check('changed bytes are reported as divergence',
       status == 409 and any(row['name'] == 'alpha' for row in diverged.get('diverged', [])), str(diverged)[:200])
 
 # A package that is not there is reported as missing, not assumed to be installed.
 os.remove(os.path.join(root, 'beta', 'SKILL.md'))
-status, missing = call('POST', '/api/lock/restore', {'path': lock, 'apply': True})
+status, missing = call('POST', '/api/lock/restore', {'content': json.dumps(document), 'apply': True})
 check('a package that is not there is reported missing',
       status == 409 and any('beta' in entry for entry in missing.get('missing', [])), str(missing.get('missing'))[:120])
 

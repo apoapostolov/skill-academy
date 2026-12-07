@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 /**
  * The one place that talks to the running service.
  *
@@ -203,5 +205,8 @@ export interface LockCheck {
   changed: string[]
 }
 
-export const checkLock = (base: string, lockPath?: string): Promise<LockCheck> =>
-  apiPost<LockCheck>(base, '/api/lock/check', lockPath ? { path: lockPath } : {})
+export const checkLock = async (base: string, lockPath?: string): Promise<LockCheck> => {
+  if (!lockPath) return apiPost<LockCheck>(base, '/api/lock/check', {})
+  const content = readFileSync(lockPath, 'utf8')
+  return apiPost<LockCheck>(base, '/api/lock/check', { path: lockPath, content })
+}
